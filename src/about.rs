@@ -1,7 +1,8 @@
 //! `--about ADDRESS`: everything one address did, for when a finding names it.
 
+use crate::detect::Place;
 use crate::web::{exploit, full_of, probe};
-use crate::{At, Files, Finding, Line, Severity, auth, clean, time};
+use crate::{At, Files, Line, auth, clean, time};
 use kindware_core::baseline::fnv1a;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
@@ -10,13 +11,14 @@ use std::fmt::Write;
 const MAX_GOT: usize = 5_000;
 const SHOWN: usize = 25;
 const MAX_ASKED: usize = 1_000_000;
+/// Places kept for one row; only attacks in one private folder can have several.
+const MAX_PLACES: usize = 50;
 
 struct Got {
     n: u64,
     /// Different paths, when it is a folder.
     paths: HashSet<u64>,
-    /// What a finding about it would be about: with the host and without.
-    subjects: [String; 2],
+    places: BTreeSet<Place>,
     at: At,
     sizes: (u64, u64),
 }
@@ -29,9 +31,9 @@ pub struct About {
     /// 2xx, 3xx, 4xx, 5xx.
     answers: [u64; 4],
     asked: HashSet<u64>,
-    /// What got a 2xx answer, by whether it is an ordinary path, then method and place. A
-    /// private folder is one place.
-    got: BTreeMap<(bool, String), Got>,
+    /// What got a 2xx answer, by whether it is an ordinary path, then method and place, and
+    /// by log when the lines do not name the host. A private folder is one place.
+    got: BTreeMap<(bool, String, u32), Got>,
     more: u64,
     exploits: BTreeMap<&'static str, u64>,
     refused: u64,
@@ -56,7 +58,8 @@ impl About {
         }
     }
 
-    pub fn add(&mut self, line: &Line, at: At) {
+    /// `log`: as for `detect::Detector::add`.
+    pub fn add(&mut self, line: &Line, at: At, log: u32) {
         let ip = match line {
             Line::Web(e) => &e.ip,
             Line::Ssh(
@@ -74,13 +77,13 @@ impl About {
             self.last = Some(self.last.map_or(t, |f| f.max(t)));
         }
         match line {
-            Line::Web(e) => self.web(e, at),
+            Line::Web(e) => self.web(e, at, log),
             Line::Ssh(e) => self.ssh(e, at),
             Line::Other(_) | Line::Unknown => {}
         }
     }
 
-    fn web(&mut self, e: &crate::formats::Entry, at: At) {
+    fn web(&mut self, e: &crate::formats::Entry, at: At, log: u32) {
         let i = match e.status {
             0..300 => 0,
             300..400 => 1,
@@ -103,13 +106,23 @@ impl About {
         // the text of an attack is never repeated
         let probed = probe(route);
         let place = probed.as_ref().map_or(route, |p| p.group.as_str());
+        let in_path = exploit(route).is_some();
+        let found = match label {
+            Some(l) => Place::attacked(&e.host, log, if in_path { "" } else { route }, l),
+            None => Place::new(&e.host, log, place, None),
+        };
         let shown = match label {
-            Some(l) if exploit(route).is_some() => format!("{} ({l} in the path)", e.host),
+            Some(l) if in_path => format!("{} ({l} in the path)", e.host),
             Some(l) => format!("{}{} (with {l})", e.host, clean(place, 100)),
             None => format!("{}{}", e.host, clean(place, 100)),
         };
         let ordinary = label.is_none() && probed.is_none();
-        let key = (ordinary, format!("{:<4} {shown}", clean(&e.method, 10)));
+        let log = if e.host.is_empty() { log } else { 0 };
+        let key = (
+            ordinary,
+            format!("{:<4} {shown}", clean(&e.method, 10)),
+            log,
+        );
         if self.got.len() >= MAX_GOT && !self.got.contains_key(&key) {
             self.more += 1;
             return;
@@ -118,11 +131,14 @@ impl About {
         let g = self.got.entry(key).or_insert(Got {
             n: 0,
             paths: HashSet::new(),
-            subjects: [clean(&format!("{}{place}", e.host), 120), clean(place, 120)],
+            places: BTreeSet::new(),
             at,
             sizes: (size, size),
         });
         g.n += 1;
+        if g.places.len() < MAX_PLACES {
+            g.places.insert(found);
+        }
         if g.paths.len() < MAX_ASKED {
             g.paths.insert(fnv1a(route));
         }
@@ -160,8 +176,8 @@ impl About {
         }
     }
 
-    /// The report, as plain text. What one of the findings is about comes first.
-    pub fn text(&self, files: &Files, findings: &[Finding]) -> String {
+    /// The report, as plain text. What the serious findings are about comes first.
+    pub fn text(&self, files: &Files, reported: &BTreeSet<Place>) -> String {
         let mut s = String::new();
         let (Some(first), Some(last)) = (self.first, self.last) else {
             return format!("{} is not in these logs.\n", self.ip);
@@ -182,18 +198,10 @@ impl About {
             if !self.got.is_empty() {
                 let _ = writeln!(s, "\n  What it got (2xx). `!` marks what logsift reports:");
             }
-            let reported: BTreeSet<&str> = findings
-                .iter()
-                .filter(|f| f.severity >= Severity::Medium)
-                .map(|f| f.subject.as_str())
-                .collect();
             let mut rows: Vec<(bool, &String, &Got)> = self
                 .got
                 .iter()
-                .map(|((_, what), g)| {
-                    let quiet = !g.subjects.iter().any(|s| reported.contains(s.as_str()));
-                    (quiet, what, g)
-                })
+                .map(|((_, what, _), g)| (g.places.is_disjoint(reported), what, g))
                 .collect();
             // keeps the order within: probes first, then ordinary pages
             rows.sort_by_key(|(quiet, ..)| *quiet);
@@ -244,7 +252,7 @@ mod tests {
         a.file("x.log");
         lines.iter().for_each(|l| a.feed(l));
         let (r, files) = a.finish();
-        r.about.unwrap().text(&files, &r.findings)
+        r.about.unwrap().text(&files, &r.reported)
     }
 
     #[test]
@@ -280,5 +288,44 @@ mod tests {
             assert!(!t.contains(never), "{never}:\n{t}");
         }
         assert!(about("192.0.2.1", &lines).contains("not in these logs"));
+        assert!(t.contains("!    1x GET  / (with jndi-lookup)"), "{t}");
+    }
+
+    #[test]
+    fn only_the_site_that_leaks_is_marked() {
+        let mut a = Analyzer::new(Limits::default(), Clock::fixed(2026), None);
+        a.about("203.0.113.9");
+        let line = |host: &str, path: &str, size: u64| {
+            format!(
+                "{host}203.0.113.9 - - [19/Dec/2026:10:00:00 +0000] \"GET {path} HTTP/1.1\" 200 {size}"
+            )
+        };
+        // the shop leaks; the app gives its page to every address; the third log has both
+        a.file("shop.log");
+        a.feed(&line("", "/.env", 41));
+        a.feed(&line("", "/about.html", 2114));
+        let probes = ["/.env", "/.git/HEAD", "/dump.sql", "/.aws/credentials"];
+        a.file("app.log");
+        probes.iter().for_each(|p| a.feed(&line("", p, 1813)));
+        a.file("both.log");
+        a.feed(&line("shop.test:80 ", "/.env", 41));
+        for p in probes {
+            a.feed(&line("app.test:80 ", p, 1813));
+        }
+        let (r, files) = a.finish();
+        let t = r.about.unwrap().text(&files, &r.reported);
+        let marked: Vec<&str> = t.lines().filter(|l| l.starts_with("  !")).collect();
+        assert_eq!(
+            marked,
+            [
+                "  !    1x GET  /.env  41 bytes, shop.log line 1",
+                "  !    1x GET  shop.test/.env  41 bytes, both.log line 1",
+            ],
+            "{t}"
+        );
+        assert!(
+            t.contains("       1x GET  /.env  1813 bytes, app.log line 1"),
+            "{t}"
+        );
     }
 }

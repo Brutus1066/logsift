@@ -259,6 +259,8 @@ pub struct Analysis {
     pub strange: Vec<String>,
     /// For `--about`.
     pub about: Option<about::About>,
+    /// What the serious findings are about.
+    pub reported: std::collections::BTreeSet<detect::Place>,
 }
 
 /// One file while it is read.
@@ -349,7 +351,7 @@ impl Analyzer {
             d.last = Some(d.last.map_or(t, |f| f.max(t)));
         }
         if let Some(a) = &mut d.about {
-            a.add(&l, at);
+            a.add(&l, at, self.current.family);
         }
         match l {
             Line::Web(e) => {
@@ -424,6 +426,7 @@ impl Analyzer {
         });
         findings.dedup_by(|a, b| a.id() == b.id());
         d.findings = findings;
+        d.reported = totals.reported;
         (d, self.files)
     }
 }

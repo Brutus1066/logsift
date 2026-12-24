@@ -178,7 +178,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     }
     if let Some(a) = &r.about {
         let mut out = anstream::stdout().lock();
-        write_out(write!(out, "{}", a.text(&names, &r.findings)))?;
+        write_out(write!(out, "{}", a.text(&names, &r.reported)))?;
         let _ = writeln!(err, "\n{read}.");
         return Ok(tell_unread(&unread, &mut err, false));
     }

@@ -123,5 +123,10 @@ for style in short short-iso; do
   grep -q 'after 7 refused attempts' found.txt || { echo "WRONG: not 7 attempts"; cat found.txt; failed=1; }
   if grep -q no-such-person found.txt; then echo "WRONG: a failed user name was printed"; failed=1; fi
 done
-"$logsift" --about 127.0.0.1 logs/ || [ $? = 1 ]
+
+# only what leaked is marked, not the same address on the app
+"$logsift" --about 127.0.0.1 logs/ > about.txt || [ $? = 1 ]
+cat about.txt
+marked=$(sed -n 's/^  !.*GET  \([^ ]*\) .*/\1/p' about.txt | LC_ALL=C sort | xargs)
+[ "$marked" = "$three $named" ] || { echo "WRONG: marked $marked"; failed=1; }
 exit $failed

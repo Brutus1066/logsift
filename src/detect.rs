@@ -243,6 +243,9 @@ impl Leak {
     }
 }
 
+/// Site, path or folder, and attack pattern of what the serious findings are about.
+type Told = BTreeSet<(u32, String, Option<&'static str>)>;
+
 const MAX_IPS: usize = 100_000;
 const MAX_PATHS: usize = 5_000;
 const MAX_QUEUE: usize = 10_000;
@@ -255,8 +258,9 @@ const SAME_ON_SITES: usize = 3;
 
 pub struct Detector {
     limits: Limits,
-    /// (host, log) of every site; the log only counts when the host is not known.
+    /// The host of every site.
     sites: Vec<String>,
+    /// By host and log; the log only counts when the host is not known.
     site_ids: HashMap<(String, u32), u32>,
     per_ip: HashMap<String, IpState>,
     logins: HashMap<(String, u32, u64), Logins>,
@@ -272,9 +276,38 @@ pub struct Detector {
     capped: bool,
 }
 
+/// A path or private folder of one site.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    host: String,
+    /// Which log, when the lines do not name the host.
+    log: u32,
+    what: String,
+    /// Asked for with this attack pattern.
+    exploit: Option<&'static str>,
+}
+
+impl Place {
+    pub fn new(host: &str, log: u32, what: &str, exploit: Option<&'static str>) -> Place {
+        Place {
+            host: host.to_string(),
+            log: if host.is_empty() { log } else { 0 },
+            what: what.to_string(),
+            exploit,
+        }
+    }
+
+    /// `route` is empty when the pattern is in the path itself.
+    pub fn attacked(host: &str, log: u32, route: &str, label: &'static str) -> Place {
+        Place::new(host, log, &clean(route, 80), Some(label))
+    }
+}
+
 /// What `finish` gives back besides the findings.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Totals {
+    /// What the serious findings are about.
+    pub reported: BTreeSet<Place>,
     pub scanners: usize,
     pub guessing: usize,
     /// The one private address nearly every request comes from: a proxy.
@@ -562,8 +595,20 @@ impl Detector {
     pub fn finish(self, files: &Files) -> (Totals, Vec<Finding>) {
         let pages = self.pages();
         let mut v = Vec::new();
-        self.path_findings(&pages, files, &mut v);
-        self.exploit_findings(&pages, files, &mut v);
+        let mut told = BTreeSet::new();
+        self.path_findings(&pages, files, &mut v, &mut told);
+        self.exploit_findings(&pages, files, &mut v, &mut told);
+        let mut logs = vec![0; self.sites.len()];
+        for ((_, log), site) in &self.site_ids {
+            logs[*site as usize] = *log;
+        }
+        let reported = told
+            .into_iter()
+            .map(|(site, what, label)| {
+                let i = site as usize;
+                Place::new(&self.sites[i], logs[i], &what, label)
+            })
+            .collect();
         let guessing = self.login_findings(files, &mut v);
         let mut scanners = 0;
         for (ip, st) in &self.per_ip {
@@ -589,6 +634,7 @@ impl Detector {
             .map(|(ip, _)| ip.clone());
         (
             Totals {
+                reported,
                 scanners,
                 guessing,
                 proxy,
@@ -614,7 +660,7 @@ impl Detector {
         pages.judge(site as usize, s.len, s.size)
     }
 
-    fn path_findings(&self, pages: &Pages, files: &Files, v: &mut Vec<Finding>) {
+    fn path_findings(&self, pages: &Pages, files: &Files, v: &mut Vec<Finding>, told: &mut Told) {
         let mut leaks: BTreeMap<(Class, String), Leak> = BTreeMap::new();
         let mut quiet: BTreeMap<String, Tally> = BTreeMap::new();
         // per host: paths that got the normal page, and those nobody can judge from a log
@@ -633,6 +679,7 @@ impl Detector {
                 .map(|(_, s)| *s)
                 .collect();
             if let Some(first) = own.iter().map(|s| s.at).min() {
+                told.insert((*site, group.clone(), None));
                 let mut examples: Vec<String> = Vec::new();
                 for s in &own {
                     if !examples.contains(&s.route) {
@@ -677,6 +724,7 @@ impl Detector {
                     ips: BTreeSet::new(),
                     at: first,
                 });
+                told.insert((*site, group.clone(), None));
                 u.groups.push(group.clone());
                 g.tally.ips.iter().for_each(|ip| keep(&mut u.ips, ip));
                 u.at = u.at.min(first);
@@ -749,6 +797,7 @@ impl Detector {
                 .filter(|s| pages.judge(*site as usize, s.len, s.size) != Is::Normal)
                 .collect();
             let Some(first) = own.first() else { continue };
+            told.insert((*site, route.clone(), None));
             v.push(Finding::new(
                 Severity::Medium,
                 "post-to-static-file",
@@ -829,7 +878,13 @@ impl Detector {
         )
     }
 
-    fn exploit_findings(&self, pages: &Pages, files: &Files, v: &mut Vec<Finding>) {
+    fn exploit_findings(
+        &self,
+        pages: &Pages,
+        files: &Files,
+        v: &mut Vec<Finding>,
+        told: &mut Told,
+    ) {
         for (label, t) in &self.exploits {
             // an answer unlike the page's usual one is told per page; the rest per pattern
             let mut other: BTreeMap<String, (u64, BTreeSet<String>, At)> = BTreeMap::new();
@@ -850,6 +905,7 @@ impl Detector {
                 if expected && *label != "jndi-lookup" {
                     continue;
                 }
+                told.insert((a.site, a.route.clone(), Some(*label)));
                 let comparable = a.size.is_some_and(|s| s > 0)
                     && (a.in_path || usual.is_some_and(Usual::steady));
                 if hidden || !comparable {
