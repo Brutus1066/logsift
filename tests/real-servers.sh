@@ -49,7 +49,6 @@ Listen 127.0.0.1:8082
 User www-data
 Group www-data
 $(for m in mpm_event authz_core dir; do echo "LoadModule ${m}_module /usr/lib/apache2/modules/mod_$m.so"; done)
-LoadModule logio_module /usr/lib/apache2/modules/mod_logio.so
 ErrorLog $lab/logs/apache-error.log
 LogFormat "%v:%p %h %l %u %t \"%r\" %>s %O \"%{Referer}i\" \"%{User-Agent}i\"" vhost_combined
 CustomLog $lab/logs/apache-vhosts.log vhost_combined
