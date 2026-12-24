@@ -10,6 +10,8 @@ cd "$lab"
 chmod 755 "$lab"
 trap 'sudo nginx -s stop -c "$lab/nginx.conf" 2>/dev/null || true; sudo apache2 -d "$lab" -f "$lab/apache.conf" -k stop 2>/dev/null || true' EXIT
 
+trap 'echo "stopped at line $LINENO" >&2' ERR
+
 mkdir -p shop app logs
 echo "<h1>shop</h1>$(head -c 5000 /dev/zero | tr '\0' s)" > shop/index.html
 echo "<h1>about</h1>$(head -c 2100 /dev/zero | tr '\0' a)" > shop/about.html
@@ -87,7 +89,7 @@ failed=0
 check() { # name, wanted subjects (sorted), files...
   local name=$1 want=$2 got
   shift 2
-  got=$("$logsift" --jsonl "$@" 2> err.txt | python3 -c 'import json,sys; print(" ".join(sorted(json.loads(l)["subject"] for l in sys.stdin)))')
+  got=$({ "$logsift" --jsonl "$@" 2> err.txt || [ $? = 1 ]; } | python3 -c 'import json,sys; print(" ".join(sorted(json.loads(l)["subject"] for l in sys.stdin)))')
   if [ "$got" = "$want" ]; then
     echo "ok: $name"
   else
@@ -121,5 +123,5 @@ for style in short short-iso; do
   grep -q 'after 7 refused attempts' found.txt || { echo "WRONG: not 7 attempts"; cat found.txt; failed=1; }
   if grep -q no-such-person found.txt; then echo "WRONG: a failed user name was printed"; failed=1; fi
 done
-"$logsift" --about 127.0.0.1 logs/
+"$logsift" --about 127.0.0.1 logs/ || [ $? = 1 ]
 exit $failed
