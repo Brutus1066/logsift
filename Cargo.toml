@@ -1,0 +1,27 @@
+[package]
+name = "logsift"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Reads your web server and SSH logs (nginx, Apache, Caddy, Traefik, Nginx Proxy Manager, IIS, sshd) and tells you which probes got something, not just that you were probed. Read-only."
+license = "MIT OR Apache-2.0"
+authors = ["LAZYFROG"]
+readme = "README.md"
+keywords = ["logs", "security", "nginx", "ssh", "intrusion-detection"]
+categories = ["command-line-utilities"]
+repository = "https://github.com/Brutus1066/logsift"
+homepage = "https://kindware.dev/apps/logsift/"
+include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE-*"]
+
+[dependencies]
+anstream = "1"
+anstyle = "1"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+kindware-core = "=0.3.0"
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
